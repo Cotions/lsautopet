@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "lsautopet",
+  "version": "${version}",
+  "name": "LS Auto Pet",
+  "description": "Swaps to your boss pet when you're at a LightSkies boss, and back after. Settings: /autopet",
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.lsautopet.AutoPet"]
+  },
+  "mixins": ["lsautopet.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
