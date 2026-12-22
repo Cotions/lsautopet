@@ -65,6 +65,11 @@ public final class AutoPet implements ClientModInitializer {
 		String current = "";
 		/** Bosses not built in learned from "[Bosses] X has spawned in the Y!". */
 		List<String> extraBosses = new ArrayList<>();
+		/** Pet to wear while you're AFK. Empty = off. */
+		String afkPet = "";
+		int afkMinutes = 2;
+		/** Pet to put back when you return from AFK. Saved in case the game closes meanwhile. */
+		String afkOwed = "";
 	}
 
 	static Config cfg = new Config();
@@ -92,6 +97,10 @@ public final class AutoPet implements ClientModInitializer {
 	// Fight state.
 	private static final Fight fight = new Fight();
 	private static String before = "";
+	private static final Afk afk = new Afk();
+	private static Screen inputScreen;
+	private static double mouseX, mouseY;
+	private static boolean wasFocused;
 	/** The server refuses /pets in combat: don't send it before this time. */
 	private static long combatUntil;
 	/** The sidebar (where your credits are) shows a combat line right now. */
@@ -178,6 +187,9 @@ public final class AutoPet implements ClientModInitializer {
 			cfg.current = petKey(m.group(1));
 			remember(List.of(cfg.current));
 			save();
+			// You picked a pet yourself while an AFK swap was still waiting to start: keep yours.
+			if (target != null && stage == Stage.WAIT_SCREEN_FREE && !target.equals(cfg.bossPet)
+					&& !cfg.current.equals(cfg.bossPet) && !cfg.current.equals(cfg.afkPet) && !cfg.current.equals(target)) stopSwap();
 			return;
 		}
 		if (n.contains("you unequipped your pet")) {
@@ -212,9 +224,15 @@ public final class AutoPet implements ClientModInitializer {
 		long now = System.currentTimeMillis();
 		if (++sidebarTick % 5 == 0) readSidebarCombat(mc);
 
+		if (input(mc)) afk.onInput(now);
+		long afkMs = cfg.afkMinutes * 60_000L;
+
 		if (!cfg.enabled || cfg.bossPet.isEmpty()) fight.stop();
 		else switch (fight.tick(now, bossBars(mc), mining(mc), spawnSoon(mc))) {
 			case BOSS_PET -> {
+				// The AFK pet isn't the one to put back after the fight.
+				boolean afkSwapped = !afk.owed.isEmpty() && !afk.owed.equals(cfg.bossPet);
+				if (afkSwapped) before = afk.owed;
 				if (cfg.current.equals(cfg.bossPet)) {
 					// Another boss showed up before the normal pet went back on: keep the boss pet.
 					if (target != null && !target.equals(cfg.bossPet)) {
@@ -223,13 +241,17 @@ public final class AutoPet implements ClientModInitializer {
 					}
 				} else {
 					if (target == null || !target.equals(cfg.bossPet)) {
-						before = cfg.current;
+						if (!afkSwapped) before = cfg.current;
 						start(cfg.bossPet, spawnSoon ? "boss about to spawn" : "boss nearby");
 					}
 				}
 			}
 			case NORMAL_PET -> {
 				String back = !cfg.normalPet.isEmpty() ? cfg.normalPet : before;
+				if (!cfg.afkPet.isEmpty() && !back.isEmpty() && onLightSkies(mc) && afk.away(now, afkMs)) {
+					afk.afterFight(back);
+					back = cfg.afkPet;
+				}
 				if (!back.isEmpty() && !back.equals(cfg.current)) start(back, "fight over");
 				else if (target != null && target.equals(cfg.bossPet)) stopSwap(); // never got it on: don't put it on now
 			}
@@ -241,8 +263,50 @@ public final class AutoPet implements ClientModInitializer {
 			if (fight.near() && !cfg.current.equals(cfg.bossPet)) start(cfg.bossPet, "another boss nearby");
 		}
 
+		tickAfk(mc, now, afkMs);
+
 		if (target != null) runSwap(mc, now);
 		else learnFromOpenMenu(mc);
+	}
+
+	private static void tickAfk(Minecraft mc, long now, long afkMs) {
+		if (!onLightSkies(mc)) return;
+		// Back before the AFK pet was clicked: forget that swap. If it was clicked, let it finish, then swap back.
+		if (afk.restoring() && target != null && target.equals(cfg.afkPet) && stage != Stage.WAIT_EQUIP && !fight.near()) stopSwap();
+		// The boss pet can still be on from a fight you left: put the mining pet back, not that one.
+		String putBack = cfg.current;
+		if (fight.active && cfg.current.equals(cfg.bossPet)) {
+			if (!cfg.normalPet.isEmpty()) putBack = cfg.normalPet;
+			else if (!before.isEmpty()) putBack = before;
+		}
+		if (putBack.isEmpty()) putBack = cfg.normalPet;
+		String pet = afk.tick(now, afkMs, cfg.afkPet, cfg.current, putBack, target != null, fight.near());
+		if (pet != null) start(pet, pet.equals(cfg.afkPet) ? "you're AFK" : "back from AFK");
+		if (!afk.owed.equals(cfg.afkOwed)) {
+			cfg.afkOwed = afk.owed;
+			save();
+		}
+	}
+
+	/** You pressed a game key, or moved the mouse in this window. Camera turns by the server or other mods don't count. */
+	private static boolean input(Minecraft mc) {
+		boolean focused = mc.isWindowActive();
+		Screen screen = mc.gui.screen();
+		double x = mc.mouseHandler.getScaledXPos(mc.getWindow()), y = mc.mouseHandler.getScaledYPos(mc.getWindow());
+		// Opening or closing a screen moves the pointer by itself.
+		boolean moved = focused && wasFocused && screen == inputScreen && (x != mouseX || y != mouseY);
+		wasFocused = focused;
+		inputScreen = screen;
+		mouseX = x;
+		mouseY = y;
+		var o = mc.options;
+		return moved || o.keyUp.isDown() || o.keyDown.isDown() || o.keyLeft.isDown() || o.keyRight.isDown()
+				|| o.keyJump.isDown() || o.keyShift.isDown() || o.keyAttack.isDown() || o.keyUse.isDown();
+	}
+
+	private static boolean onLightSkies(Minecraft mc) {
+		var server = mc.getCurrentServer();
+		return server != null && server.ip != null && server.ip.toLowerCase(Locale.ROOT).contains("lightskies");
 	}
 
 	private static List<Fight.Bar> bossBars(Minecraft mc) {
@@ -386,7 +450,8 @@ public final class AutoPet implements ClientModInitializer {
 					stageAt = now;
 					return;
 				}
-				if (now - stageAt > 30_000) {
+				// You can be AFK with a menu open: that swap just waits until you're back.
+				if (now - stageAt > 30_000 && !target.equals(cfg.afkPet)) {
 					fail("you had a menu open");
 					return;
 				}
@@ -654,6 +719,7 @@ public final class AutoPet implements ClientModInitializer {
 
 	private static void reset() {
 		fight.onJoin();
+		afk.onJoin();
 		hidden = null; // new connection: nothing to close
 		sweepUntil = combatUntil = 0;
 		recheck = spawnSoon = sidebarCombat = sidebarLogged = false;
@@ -681,6 +747,10 @@ public final class AutoPet implements ClientModInitializer {
 		if (cfg.normalPet == null) cfg.normalPet = "";
 		if (cfg.current == null) cfg.current = "";
 		if (cfg.extraBosses == null) cfg.extraBosses = new ArrayList<>();
+		if (cfg.afkPet == null) cfg.afkPet = "";
+		if (cfg.afkOwed == null) cfg.afkOwed = "";
+		if (cfg.afkMinutes <= 0) cfg.afkMinutes = 2;
+		afk.owed = cfg.afkOwed;
 	}
 
 	static void save() {

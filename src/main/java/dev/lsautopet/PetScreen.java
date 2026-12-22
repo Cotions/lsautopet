@@ -7,7 +7,7 @@ import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
-/** /autopet: on/off, which pet for bosses, which pet after. */
+/** /autopet: on/off, which pet for bosses, which pet after, which pet while AFK. */
 public final class PetScreen extends Screen {
 	private final Screen parent;
 
@@ -19,7 +19,7 @@ public final class PetScreen extends Screen {
 	@Override
 	protected void init() {
 		AutoPet.Config c = AutoPet.cfg;
-		int w = 260, x = this.width / 2 - w / 2, y = Math.max(10, this.height / 2 - 90);
+		int w = 260, x = this.width / 2 - w / 2, y = Math.max(10, this.height / 2 - 115);
 
 		addRenderableWidget(new StringWidget(x, y, w, 12, Component.literal("LS Auto Pet"), this.font));
 		y += 16;
@@ -46,6 +46,18 @@ public final class PetScreen extends Screen {
 			AutoPet.save();
 			b.setMessage(afterLabel());
 		}).bounds(x, y, w, 20).build());
+		y += 24;
+
+		addRenderableWidget(Button.builder(afkLabel(), b -> {
+			c.afkPet = next(c.afkPet, true);
+			AutoPet.save();
+			b.setMessage(afkLabel());
+		}).bounds(x, y, w - 74, 20).build());
+		addRenderableWidget(Button.builder(minutesLabel(), b -> {
+			c.afkMinutes = c.afkMinutes < 2 ? 2 : c.afkMinutes < 5 ? 5 : c.afkMinutes < 10 ? 10 : 1;
+			AutoPet.save();
+			b.setMessage(minutesLabel());
+		}).bounds(x + w - 70, y, 70, 20).build());
 		y += 24;
 
 		addRenderableWidget(Button.builder(Component.literal("Test: put boss pet on now"), b -> {
@@ -76,11 +88,23 @@ public final class PetScreen extends Screen {
 		return Component.literal("Mining pet (after the fight): " + (p.isEmpty() ? "the one I had before" : AutoPet.nice(p)));
 	}
 
+	private static Component afkLabel() {
+		String p = AutoPet.cfg.afkPet;
+		return Component.literal("AFK pet: " + (p.isEmpty() ? "OFF" : AutoPet.nice(p)));
+	}
+
+	private static Component minutesLabel() {
+		return Component.literal("after " + AutoPet.cfg.afkMinutes + " min");
+	}
+
 	/** Cycles through known pets ("" = none / previous). */
 	private static String next(String cur, boolean allowEmpty) {
 		List<String> list = new ArrayList<>();
 		if (allowEmpty) list.add("");
-		list.addAll(AutoPet.cfg.known);
+		for (String p : AutoPet.cfg.known) {
+			// Buttons of the /pets menu that got remembered as pets.
+			if (!p.equals("rename pet") && !p.equals("pet trails") && !p.startsWith("pets collected")) list.add(p);
+		}
 		if (list.isEmpty()) return cur;
 		int i = list.indexOf(cur);
 		return list.get((i + 1) % list.size());

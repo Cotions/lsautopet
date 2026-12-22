@@ -5,6 +5,7 @@ Client-side Fabric mod for the LightSkies server. Puts your boss pet on when a b
 - In a boss arena, swaps about 30 seconds before the spawn (the server refuses `/pets` once you're in combat)
 - If you arrive later, swaps when the boss bar shows up and you're out of combat
 - After the kill, or once you're mining again, puts your normal pet back
+- Optional: wears another pet while you're AFK (no mouse or keys for 1, 2, 5 or 10 minutes), and puts yours back when you return. Off until you pick an AFK pet in `/autopet`
 
 **This mod acts for you:** it sends `/pets` and clicks the pet in that menu without showing it. It is not made or approved by LightSkies. Ask staff whether that's allowed before you use it.
 
