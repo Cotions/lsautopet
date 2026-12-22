@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "LS Auto Pet",
   "description": "Swaps to your boss pet when you're at a LightSkies boss, and back after. Settings: /autopet",
-  "license": "All-Rights-Reserved",
+  "license": "MIT",
   "environment": "client",
   "entrypoints": {
     "client": ["dev.lsautopet.AutoPet"]
