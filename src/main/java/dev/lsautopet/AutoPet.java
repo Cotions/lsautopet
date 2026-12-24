@@ -352,7 +352,8 @@ public final class AutoPet implements ClientModInitializer {
 	}
 
 	/**
-	 * In combat per the sidebar: a line with "combat" in it, unless it says you're not ("Combat: None", "Combat: 0s").
+	 * In combat per the sidebar: "In Combat", or a combat line with a value that isn't "none" or 0 ("Combat: 12s").
+	 * A bare "COMBAT" doesn't count: it's the title above Kills / Mob Kills / Deaths and is always there.
 	 * When the line goes away, combat is over: swap straight away instead of waiting for the next try.
 	 */
 	private static void readSidebarCombat(Minecraft mc) {
@@ -377,7 +378,7 @@ public final class AutoPet implements ClientModInitializer {
 	static boolean inCombat(String n) {
 		if (!n.contains("combat") || n.contains("not in combat") || n.contains("out of combat")) return false;
 		String rest = n.substring(n.indexOf("combat") + 6).trim();
-		if (rest.isEmpty()) return true; // "⚔ In Combat"
+		if (rest.isEmpty()) return n.matches(".*\\bin combat"); // "⚔ In Combat", not the "COMBAT" title
 		String value = rest.replaceFirst("^[\\s:=|»>-]*", "").trim();
 		if (value.isEmpty()) return false; // "Combat:" or "Combat: -"
 		if (value.matches("none|no|off|false|safe|-+|x|✘|✖|❌")) return false;
