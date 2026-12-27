@@ -18,6 +18,7 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -26,6 +27,7 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
@@ -76,7 +78,8 @@ public final class AutoPet implements ClientModInitializer {
 
 	private static final String[] BOSSES = {
 		"witch queen", "black widow", "sunken admiral", "archangel michael", "archangel lucifer", "fire dragon",
-		"glacial golem" // the giant in Frozen: its spawn is only announced to players in Frozen
+		"glacial golem", // the giant in Frozen: its spawn is only announced to players in Frozen
+		"krampus"
 	};
 	private static final Pattern EQUIPPED = Pattern.compile("you equipped (.+?)!\\s*$");
 	private static final Pattern SPAWNED = Pattern.compile("^\\[bosses\\] • (.+?) has spawned in the ");
@@ -101,6 +104,8 @@ public final class AutoPet implements ClientModInitializer {
 	private static Screen inputScreen;
 	private static double mouseX, mouseY;
 	private static boolean wasFocused;
+	/** Server combat tag duration (12s gives a small margin over the 10s tag). */
+	private static final long COMBAT_MS = 12_000;
 	/** The server refuses /pets in combat: don't send it before this time. */
 	private static long combatUntil;
 	/** The sidebar (where your credits are) shows a combat line right now. */
@@ -150,6 +155,10 @@ public final class AutoPet implements ClientModInitializer {
 			else onChat(msg.getString());
 		});
 		ClientPlayConnectionEvents.JOIN.register((h, s, mc) -> reset());
+		AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
+			if (level.isClientSide()) combatUntil = Math.max(combatUntil, System.currentTimeMillis() + COMBAT_MS);
+			return InteractionResult.PASS;
+		});
 		ClientCommandRegistrationCallback.EVENT.register((d, ctx) -> d.register(ClientCommands.literal("autopet").executes(c -> {
 			openSettings = true; // the chat screen closes after the command: open on the next tick
 			return 1;
@@ -173,12 +182,18 @@ public final class AutoPet implements ClientModInitializer {
 				sidebarLogged = true;
 				LOG.info("[lsautopet] refused in combat, sidebar shows: {}", sidebarLines(Minecraft.getInstance()));
 			}
-			combatUntil = Math.max(combatUntil, now + 2_000);
+			combatUntil = Math.max(combatUntil, now + COMBAT_MS);
 			if (target != null && stage == Stage.WAIT_MENU && hidden == null) {
-				// Our /pets was refused: wait for combat to end, this doesn't count as a try.
-				tries--;
-				stage = Stage.WAIT_SCREEN_FREE;
-				stageAt = now;
+				if (target.equals(cfg.bossPet)) {
+					// Already in combat fighting the boss: can't swap mid-fight, so stop retrying until the fight ends.
+					LOG.info("[lsautopet] in combat during boss fight, skipping boss pet swap");
+					stopSwap();
+				} else {
+					// Wait for combat to end before swapping back to the normal/AFK pet; doesn't count as a try.
+					tries--;
+					stage = Stage.WAIT_SCREEN_FREE;
+					stageAt = now;
+				}
 			}
 			return;
 		}
@@ -222,6 +237,7 @@ public final class AutoPet implements ClientModInitializer {
 		}
 		if (mc.player == null || mc.level == null) return;
 		long now = System.currentTimeMillis();
+		if (mc.player.hurtTime > 0) combatUntil = Math.max(combatUntil, now + COMBAT_MS);
 		if (++sidebarTick % 5 == 0) readSidebarCombat(mc);
 
 		if (input(mc)) afk.onInput(now);
@@ -241,8 +257,13 @@ public final class AutoPet implements ClientModInitializer {
 					}
 				} else {
 					if (target == null || !target.equals(cfg.bossPet)) {
-						if (!afkSwapped) before = cfg.current;
-						start(cfg.bossPet, spawnSoon ? "boss about to spawn" : "boss nearby");
+						// If we're already in combat when the boss bar appears, don't start a swap that will be refused.
+						if (sidebarCombat || now < combatUntil || mc.player.hurtTime > 0) {
+							LOG.info("[lsautopet] already in combat, skipping boss pet swap");
+						} else {
+							if (!afkSwapped) before = cfg.current;
+							start(cfg.bossPet, spawnSoon ? "boss about to spawn" : "boss nearby");
+						}
 					}
 				}
 			}
@@ -447,7 +468,7 @@ public final class AutoPet implements ClientModInitializer {
 				// Opening /pets would close an inventory or menu you have open, so wait for that (chat is fine). Give up after 30 s.
 				// Also wait while you're dead, in combat (the server refuses /pets), or away from the boss this pet is for.
 				boolean away = fight.active && !fight.near() && target.equals(cfg.bossPet);
-				if (!mc.player.isAlive() || sidebarCombat || now < combatUntil || away) {
+				if (!mc.player.isAlive() || sidebarCombat || now < combatUntil || mc.player.hurtTime > 0 || away) {
 					stageAt = now;
 					return;
 				}
@@ -652,10 +673,12 @@ public final class AutoPet implements ClientModInitializer {
 	private static void learnFromOpenMenu(Minecraft mc) {
 		Screen screen = mc.gui.screen();
 		if (screen == scanned && (!(screen instanceof AbstractContainerScreen<?>) || ++learnTick % 10 != 0)) return;
-		if (screen instanceof AbstractContainerScreen<?> cs && norm(cs.getTitle().getString()).contains("pet")) {
+		if (screen instanceof AbstractContainerScreen<?> cs && isPetsMenuTitle(norm(cs.getTitle().getString()))) {
 			List<String> seen = new ArrayList<>();
 			for (Slot slot : cs.getMenu().slots) {
 				if (slot.container instanceof Inventory || slot.getItem().isEmpty()) continue;
+				String lore = loreText(slot.getItem());
+				if (!lore.contains("equip") && !lore.contains("unequip")) continue;
 				String key = petKey(slot.getItem().getHoverName().getString());
 				if (key.contains("pet")) seen.add(key);
 			}
@@ -663,6 +686,13 @@ public final class AutoPet implements ClientModInitializer {
 			remember(seen);
 		}
 		scanned = screen;
+	}
+
+	private static boolean isPetsMenuTitle(String title) {
+		if (!title.contains("pet")) return false;
+		return !title.contains("list") && !title.contains("shop") && !title.contains("egg")
+				&& !title.contains("crate") && !title.contains("trail") && !title.contains("index")
+				&& !title.contains("info");
 	}
 
 	private static void remember(List<String> pets) {
